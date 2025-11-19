@@ -1,0 +1,76 @@
+apiVersion: networking.k8s.io/v1  # Используем последнюю версию API для Ingress ресурсов
+kind: Ingress  # Указываем тип Kubernetes ресурса - Ingress (входная точка для трафика)
+metadata:
+  name: api-ingress  # Уникальное имя Ingress ресурса внутри namespace
+  namespace: psi-application  # Namespace, в котором развернут этот Ingress
+  annotations:  # Секция для дополнительных настроек поведения Ingress контроллера
+    # Базовые настройки Ingress контроллера
+    kubernetes.io/ingress.class: "nginx"  # Указываем, что используем nginx ingress controller
+    kubernetes.io/ingress.allow-http: "true"  # Разрешаем HTTP трафик (помимо HTTPS)
+    
+    # Настройки автоматического получения SSL сертификатов через Cert-Manager
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"  # Используем production ClusterIssuer для получения валидных сертификатов
+ 
+    # Настройки ограничения частоты запросов (Rate Limiting)
+    nginx.ingress.kubernetes.io/limit-rps: "100"  # Максимум 100 запросов в секунду с одного IP адреса
+    nginx.ingress.kubernetes.io/limit-burst-multiplier: "5"  # Допускаем кратковременные всплески до 5*100=500 запросов
+    
+    # Настройки SSL/TLS для безопасного соединения
+    nginx.ingress.kubernetes.io/ssl-protocols: "TLSv1.2 TLSv1.3"  # Разрешаем только современные безопасные протоколы TLS
+    nginx.ingress.kubernetes.io/ssl-ciphers: "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384"  # Современные безопасные шифры
+    nginx.ingress.kubernetes.io/ssl-prefer-server-ciphers: "true"  # Предпочитаем шифры сервера для лучшей безопасности
+    
+    nginx.ingress.kubernetes.io/enable-cors: "false"  # ← ЭТО ВЫКЛЮЧАЕТ ВСЕ CORS!
+    nginx.ingress.kubernetes.io/cors-allow-origin: "https://eos-dev.school59-ekb.ru"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, PUT, POST, DELETE, PATCH, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "DNT,Keep-Alive,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,frontend-key"
+    nginx.ingress.kubernetes.io/cors-allow-credentials: "true"
+    #rewrite-target для удаления префиксов
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+
+    # # Глобальная конфигурация NGINX для всех location'ов
+    # nginx.ingress.kubernetes.io/configuration-snippet: |
+    #   # Для всех запросов, которые НЕ начинаются с /api/ возвращаем кастомную страницу ошибки 500
+    #   if ($request_uri !~* "^/api/") {
+    #     # Возвращаем HTML страницу с кастомным дизайном вместо стандартной ошибки
+    #     return 500 '<!DOCTYPE html><html lang="ru"><head><title>ЕОС</title><meta charset="utf-8"></head><body><div style="font-family: Segoe UI, sans-serif; background: linear-gradient(135deg, #667eea, #764ba2); color: white; height: 100vh; display: flex; justify-content: center; align-items: center; text-align: center;"><div style="max-width: 600px; padding: 30px; background-color: rgba(255, 255, 255, 0.1); border-radius: 15px; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.1);"><h1 style="font-size: 3.5rem; margin: 0; text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);">Ошибка сервера</h1><p style="font-size: 1.2rem; margin: 20px 0; line-height: 1.6; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);">Упс! Что-то пошло не так на стороне сервера.</p><p>Пожалуйста, попробуйте обновить страницу позже.</p></div></div></body></html>';
+    #   }
+    
+    # # Проверка заголовка для запросов к /api/config
+    # nginx.ingress.kubernetes.io/location-snippet-api-config: |
+    #   # Проверяем наличие и корректность заголовка frontend-key для доступа к API
+    #   if ($http_frontend_key != 'your-secret-key-here') {
+    #     # Если заголовок отсутствует или неверный - возвращаем ошибку 403 Forbidden
+    #     return 403;
+    #   }
+    
+    # # Проверка заголовка для запросов к /api/auth  
+    # nginx.ingress.kubernetes.io/location-snippet-api-auth: |
+    #   # Аналогичная проверка для аутентификационного API
+    #   if ($http_frontend_key != 'your-secret-key-here') {
+    #     return 403;
+    #   }
+    
+spec:  # Основная спецификация Ingress - правила маршрутизации трафика
+  tls:  # Настройки TLS/SSL терминации (SSL offloading)
+  - hosts:  # Список доменных имен для которых будет работать HTTPS
+    - api-eos-dev.school59-ekb.ru  # Доменное имя API сервиса
+    secretName: api-eos-dev-tls  # Имя Secret'а где хранится SSL сертификат (создается cert-manager'ом)
+  rules:  # Правила маршрутизации входящего трафика
+  - host: api-eos-dev.school59-ekb.ru  # Доменное имя к которому применяются следующие правила
+    http:  # Настройки HTTP протокола
+      paths:  # Массив путей и их обработчиков
+      - path: /api/config(/|$)(.*)  # Путь начинающийся с /api/config
+        pathType: ImplementationSpecific  # Тип matching'а пути - префикс (все что начинается с /api/config)
+        backend:  # Куда перенаправлять трафик для этого пути
+          service:  # Указываем Kubernetes Service
+            name: app-config-service  # Имя Service'а который обслуживает конфигурацию
+            port:  # Порт Service'а
+              number: 9443  # Порт 9443 (внутренний порт сервиса)
+      - path: /api/auth(/|$)(.*)  # Путь начинающийся с /api/auth
+        pathType: ImplementationSpecific  # Тип matching'а пути - префикс
+        backend:  # Куда перенаправлять трафик для этого пути
+          service:  # Указываем Kubernetes Service
+            name: user-auth-app-service  # Имя Service'а который обслуживает аутентификацию
+            port:  # Порт Service'а
+              number: 9443  # Порт 9443 (внутренний порт сервиса)
